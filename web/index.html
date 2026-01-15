@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>批量子目录文件汇总工具</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 16px; max-width: 1100px; margin: 0 auto; }
+      .row { display: grid; grid-template-columns: 140px 1fr; gap: 8px; align-items: center; margin-bottom: 10px; }
+      input, select, button, textarea { font-size: 14px; }
+      input, select { padding: 8px; width: 100%; box-sizing: border-box; }
+      .field { display: flex; gap: 8px; align-items: center; }
+      .field input { flex: 1 1 auto; }
+      .pick { white-space: nowrap; }
+      .actions { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+      button { padding: 8px 12px; cursor: pointer; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .panel { border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+      .panel h3 { margin: 0 0 10px; font-size: 16px; }
+      #log { width: 100%; height: 360px; box-sizing: border-box; padding: 10px; resize: vertical; }
+      .muted { color: #666; font-size: 12px; }
+      .statline { display: flex; gap: 12px; flex-wrap: wrap; }
+      .badge { background: #f3f3f3; padding: 2px 8px; border-radius: 999px; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { text-align: left; border-bottom: 1px solid #eee; padding: 6px 4px; font-size: 13px; vertical-align: top; }
+      .fail { color: #b00020; }
+      footer { margin-top: 14px; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <h2>批量子目录文件汇总工具</h2>
+
+    <div class="row">
+      <div>后端地址</div>
+      <input id="apiBase" value="http://localhost:3000" />
+    </div>
+    <div class="row">
+      <div>sourceDir</div>
+      <div class="field">
+        <input id="sourceDir" placeholder="例如：D:\Photos\ToCollect" />
+        <button id="btnPickSource" class="pick" type="button">选择…</button>
+      </div>
+    </div>
+    <div class="row">
+      <div>targetDir</div>
+      <div class="field">
+        <input id="targetDir" placeholder="例如：D:\Photos\Collected" />
+        <button id="btnPickTarget" class="pick" type="button">选择…</button>
+      </div>
+    </div>
+    <div class="row">
+      <div>exts</div>
+      <input id="exts" value=".jpg,.jpeg,.png,.gif,.webp,.bmp,.tif,.tiff,.heic,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z,.csv,.json,.xml,.mp4,.mov,.mkv,.avi,.mp3,.wav,.flac" />
+    </div>
+    <div class="row">
+      <div>模式</div>
+      <select id="mode">
+        <option value="copy" selected>copy（默认）</option>
+        <option value="move">move</option>
+      </select>
+    </div>
+
+    <div class="actions">
+      <button id="btnScan">扫描</button>
+      <button id="btnCollect">开始执行</button>
+      <span id="status" class="muted"></span>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <h3>统计</h3>
+        <div id="stats" class="statline muted">未扫描</div>
+        <div style="margin-top:10px;">
+          <h3 style="margin: 0 0 10px;">失败列表</h3>
+          <table>
+            <thead>
+              <tr><th style="width:40%;">文件</th><th>错误</th></tr>
+            </thead>
+            <tbody id="failures">
+              <tr><td class="muted" colspan="2">暂无</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>进度日志</h3>
+        <textarea id="log" readonly></textarea>
+        <div class="muted">提示：exts 用逗号分隔；不需要的类型可删除。</div>
+      </div>
+    </div>
+
+    <footer class="muted">公众号：陈宝AI编程制作</footer>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      function nowTime() {
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      }
+
+      function appendLog(line) {
+        const el = $("log");
+        el.value += `[${nowTime()}] ${line}\n`;
+        el.scrollTop = el.scrollHeight;
+      }
+
+      function setStatus(text) {
+        $("status").textContent = text;
+      }
+
+      function parseExts(value) {
+        return value
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+
+      function renderFailures(failures) {
+        const tbody = $("failures");
+        tbody.innerHTML = "";
+        if (!failures || failures.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 2;
+          td.className = "muted";
+          td.textContent = "暂无";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+        for (const f of failures) {
+          const tr = document.createElement("tr");
+          const td1 = document.createElement("td");
+          const td2 = document.createElement("td");
+          td1.textContent = f.relPath || f.from || "";
+          td1.className = "fail";
+          td2.textContent = f.error || "";
+          tr.appendChild(td1);
+          tr.appendChild(td2);
+          tbody.appendChild(tr);
+        }
+      }
+
+      function renderStats(data) {
+        const statsEl = $("stats");
+        if (!data) {
+          statsEl.textContent = "未扫描";
+          return;
+        }
+        const byExt = data.stats?.byExt || {};
+        const extBadges = Object.keys(byExt)
+          .sort()
+          .map((k) => `<span class="badge">${k}: ${byExt[k]}</span>`)
+          .join(" ");
+
+        const blocks = [
+          `<span class="badge">匹配: ${data.stats?.matched ?? 0}</span>`,
+          extBadges
+        ].filter(Boolean);
+        statsEl.innerHTML = blocks.join(" ");
+      }
+
+      function setButtonsDisabled(disabled) {
+        $("btnScan").disabled = disabled;
+        $("btnCollect").disabled = disabled;
+      }
+
+      async function postJson(url, body) {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        const json = await resp.json().catch(() => null);
+        if (!resp.ok || !json || json.ok !== true) {
+          const msg = (json && json.error && json.error.message) ? json.error.message : `请求失败: ${resp.status}`;
+          throw new Error(msg);
+        }
+        return json.data;
+      }
+
+      async function pickDir(title, initialDir) {
+        const apiBase = $("apiBase").value.trim().replace(/\/+$/, "");
+        const data = await postJson(`${apiBase}/api/pickDir`, { title, initialDir });
+        return data.path;
+      }
+
+      $("btnPickSource").addEventListener("click", async () => {
+        setStatus("");
+        try {
+          const picked = await pickDir("请选择 sourceDir（源目录）", $("sourceDir").value.trim());
+          $("sourceDir").value = picked;
+          appendLog(`已选择 sourceDir: ${picked}`);
+        } catch (e) {
+          appendLog(`选择 sourceDir 失败: ${e.message}`);
+          setStatus(`选择失败：${e.message}`);
+        }
+      });
+
+      $("btnPickTarget").addEventListener("click", async () => {
+        setStatus("");
+        try {
+          const picked = await pickDir("请选择 targetDir（目标目录）", $("targetDir").value.trim());
+          $("targetDir").value = picked;
+          appendLog(`已选择 targetDir: ${picked}`);
+        } catch (e) {
+          appendLog(`选择 targetDir 失败: ${e.message}`);
+          setStatus(`选择失败：${e.message}`);
+        }
+      });
+
+      $("btnScan").addEventListener("click", async () => {
+        $("log").value = "";
+        renderFailures([]);
+        renderStats(null);
+        setStatus("");
+        setButtonsDisabled(true);
+
+        const apiBase = $("apiBase").value.trim().replace(/\/+$/, "");
+        const sourceDir = $("sourceDir").value.trim();
+        const exts = parseExts($("exts").value);
+
+        appendLog("开始扫描…");
+        try {
+          const data = await postJson(`${apiBase}/api/scan`, { sourceDir, exts });
+          renderStats(data);
+          if (data.errors && data.errors.length) {
+            appendLog(`扫描警告: ${data.errors.length} 个目录/文件无法访问`);
+          }
+          appendLog(`扫描完成: 匹配 ${data.stats.matched} 个文件`);
+          setStatus(`扫描完成：${data.stats.matched} 个`);
+        } catch (e) {
+          appendLog(`扫描失败: ${e.message}`);
+          setStatus(`扫描失败：${e.message}`);
+        } finally {
+          setButtonsDisabled(false);
+        }
+      });
+
+      $("btnCollect").addEventListener("click", async () => {
+        renderFailures([]);
+        setStatus("");
+        setButtonsDisabled(true);
+
+        const apiBase = $("apiBase").value.trim().replace(/\/+$/, "");
+        const sourceDir = $("sourceDir").value.trim();
+        const targetDir = $("targetDir").value.trim();
+        const exts = parseExts($("exts").value);
+        const mode = $("mode").value;
+
+        appendLog(`开始执行: ${mode}…`);
+        let failures = [];
+        let doneSummary = null;
+
+        try {
+          const resp = await fetch(`${apiBase}/api/collect?stream=1`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sourceDir, targetDir, exts, mode, renameStrategy: "prefix_path" })
+          });
+          if (!resp.ok) {
+            const json = await resp.json().catch(() => null);
+            const msg = (json && json.error && json.error.message) ? json.error.message : `请求失败: ${resp.status}`;
+            throw new Error(msg);
+          }
+
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buf = "";
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf("\n")) >= 0) {
+              const line = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 1);
+              if (!line) continue;
+              let evt;
+              try { evt = JSON.parse(line); } catch { continue; }
+              if (evt.type === "start") {
+                const total = evt.data?.result?.total ?? 0;
+                appendLog(`已扫描到 ${total} 个待处理文件`);
+                setStatus(`处理中：0 / ${total}`);
+              } else if (evt.type === "progress") {
+                const { index, total, from, to, action } = evt.data || {};
+                appendLog(`${action}: ${from} -> ${to}`);
+                setStatus(`处理中：${index} / ${total}`);
+              } else if (evt.type === "error") {
+                const { index, total, relPath, from, error } = evt.data || {};
+                failures.push({ relPath, from, error });
+                appendLog(`失败(${index}/${total}): ${(relPath || from || "")} | ${error || ""}`);
+                setStatus(`处理中：${index} / ${total}（失败 ${failures.length}）`);
+                renderFailures(failures);
+              } else if (evt.type === "done") {
+                doneSummary = evt.data;
+                break;
+              }
+            }
+          }
+
+          if (doneSummary) {
+            const okCount = doneSummary.result?.successCount ?? 0;
+            const failCount = doneSummary.result?.failCount ?? 0;
+            appendLog(`完成：成功 ${okCount}，失败 ${failCount}`);
+            setStatus(`完成：成功 ${okCount}，失败 ${failCount}`);
+            renderFailures(doneSummary.result?.failures || failures);
+          } else {
+            appendLog("完成：未收到汇总结果（可能被中断）");
+            setStatus("完成：未收到汇总结果");
+            renderFailures(failures);
+          }
+        } catch (e) {
+          appendLog(`执行失败: ${e.message}`);
+          setStatus(`执行失败：${e.message}`);
+          renderFailures(failures);
+        } finally {
+          setButtonsDisabled(false);
+        }
+      });
+    </script>
+  </body>
+</html>
